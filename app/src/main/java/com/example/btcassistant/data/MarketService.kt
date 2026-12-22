@@ -180,7 +180,8 @@ class MarketService : Service() {
             try {
                 // Do not compare the candle open-time with wall-clock time: that made the old
                 // loop download the entire chart history every 8 seconds even when nothing changed.
-                if (selected != lastInterval || KlineChartStore.candles.value.isEmpty() || now - lastFetchAt >= 5_000L) {
+                val refreshInterval = if (selected == "10m") 15_000L else 5_000L
+                if (selected != lastInterval || KlineChartStore.candles.value.isEmpty() || now - lastFetchAt >= refreshInterval) {
                     val rows = if (selected == "10m") aggregateCandles(fetchKlines("1m", 1000, chartClient), 10)
                     else fetchKlines(selected, 100, chartClient)
                     val visible = rows.takeLast(80).map { ChartCandle(it.openTime, it.open, it.high, it.low, it.close, it.volume) }
@@ -237,7 +238,7 @@ class MarketService : Service() {
                 "智能知识库评分 ${result.score}/100：${result.reason}（${feedQuality}；行情源：${SignalStore.marketSource.value}）",
                 marketRegime = result.marketRegime, riskLevel = result.riskLevel, riskWarning = result.riskWarning,
                 waveSide = result.waveSide, raschkeSide = result.raschkeSide, wyckoffSide = result.wyckoffSide, rawSide = result.rawDirection))
-            SignalStore.setStatus(horizon, "已生成${side}方向 · 模型匹配评分${result.score}/100 · ${horizon}分钟后自动结算")
+            SignalStore.setStatus(horizon, "已生成${side}方向 · 市场状态：${result.marketRegime} · 风险：${result.riskLevel} · 模型匹配评分${result.score}/100 · ${horizon}分钟后自动结算")
             updateNotification("${horizon}分钟方向判断：$side，请人工确认")
         } catch (e: Exception) { SignalStore.setStatus(horizon, "分析失败：${e.message ?: "行情或网络异常"}") }
         finally { predicting10 = false }

@@ -38,7 +38,14 @@ object TechnicalKnowledgeEngine {
         val bullBreak = last.close > priorHigh; val bearBreak = last.close < priorLow
         val fakeBull = last.high > priorHigh && last.close < priorHigh
         val fakeBear = last.low < priorLow && last.close > priorLow
-        val candleScore = when { bullEngulf || (pin > 0 && !doji) || upRun || bullBreak || fakeBear -> 2; bearEngulf || (pin < 0 && !doji) || downRun || bearBreak || fakeBull -> -2; else -> 0 }
+        val bullishCandleEvidence = bullEngulf || (pin > 0 && !doji) || upRun || bullBreak || fakeBear
+        val bearishCandleEvidence = bearEngulf || (pin < 0 && !doji) || downRun || bearBreak || fakeBull
+        // If the same candle contains conflicting pattern evidence, do not force a directional vote.
+        val candleScore = when {
+            bullishCandleEvidence && !bearishCandleEvidence -> 2
+            bearishCandleEvidence && !bullishCandleEvidence -> -2
+            else -> 0
+        }
         vote("K线形态", candleScore)
 
         // Volume and price/volume divergence.
@@ -58,8 +65,12 @@ object TechnicalKnowledgeEngine {
         // Nearby swing support/resistance and breakout retest proxy.
         val srRows = xs.dropLast(1).takeLast(30)
         val resistance = srRows.maxOf { it.high }; val support = srRows.minOf { it.low }
-        val nearSupport = (last.close - support) / last.close < 0.0025
-        val nearResistance = (resistance - last.close) / last.close < 0.0025
+        // Only count a level as nearby when price is on the expected side of it.
+        // The old signed-distance-only check also treated prices far beyond a level as "near".
+        val supportDistance = (last.close - support) / last.close
+        val resistanceDistance = (resistance - last.close) / last.close
+        val nearSupport = supportDistance in 0.0..0.0025
+        val nearResistance = resistanceDistance in 0.0..0.0025
         val retestBull = last.low <= resistance * 1.001 && last.close > resistance
         val retestBear = last.high >= support * 0.999 && last.close < support
         vote("支撑阻力", when { retestBull -> 2; retestBear -> -2; nearSupport && last.close > last.open -> 1; nearResistance && last.close < last.open -> -1; else -> 0 })
@@ -83,19 +94,27 @@ object TechnicalKnowledgeEngine {
         vote("动能指标", momentumScore)
 
         // Futures sentiment: extreme funding and long/short crowding are contrarian; taker flow is directional.
-        val funding = futures.fundingRate
-        val ratio = futures.longShortRatio
-        val taker = futures.takerBuySellRatio
+        val futuresFresh = futures.updatedAt > 0L &&
+            System.currentTimeMillis() - futures.updatedAt in 0L..90_000L
+        val funding = if (futuresFresh) futures.fundingRate else null
+        val ratio = if (futuresFresh) futures.longShortRatio else null
+        val taker = if (futuresFresh) futures.takerBuySellRatio else null
         var derivatives = 0
         if (funding != null) { if (funding > 0.0005) derivatives--; if (funding < -0.0005) derivatives++ }
         if (ratio != null) { if (ratio > 1.25) derivatives--; if (ratio < 0.80) derivatives++ }
         if (taker != null) { if (taker > 1.08) derivatives++; if (taker < 0.92) derivatives-- }
-        futures.oiChangePct?.let { if (it > 1.0 && last.close > prev.close) derivatives++; if (it > 1.0 && last.close < prev.close) derivatives-- }
-        futures.orderBookImbalance?.let { if (it > 0.15) derivatives++; if (it < -0.15) derivatives-- }
+        if (futuresFresh) {
+            futures.oiChangePct?.let { if (it > 1.0 && last.close > prev.close) derivatives++; if (it > 1.0 && last.close < prev.close) derivatives-- }
+            futures.orderBookImbalance?.let { if (it > 0.15) derivatives++; if (it < -0.15) derivatives-- }
+        }
         vote("合约情绪", derivatives)
 
         // Volatility and abrupt range expansion; liquidation data is not fabricated when unavailable.
-        val atr = xs.takeLast(14).map { it.high - it.low }.average().coerceAtLeast(last.close * 0.0001)
+        val atrRows = xs.takeLast(15)
+        val atr = atrRows.drop(1).mapIndexed { index, candle ->
+            val previousClose = atrRows[index].close
+            max(candle.high - candle.low, max(abs(candle.high - previousClose), abs(candle.low - previousClose)))
+        }.average().coerceAtLeast(last.close * 0.0001)
         val atrPct = atr / last.close * 100.0
         val expansion = range / atr
         val environment = when { atrPct > 0.20 -> -2; expansion > 2.2 && volumeRatio < 1.0 -> -1; else -> 0 }
@@ -106,10 +125,10 @@ object TechnicalKnowledgeEngine {
         val adjustment = (total * 2).coerceIn(-12, 12)
         val detail = modules.entries.joinToString("；") { "${it.key}${if (it.value > 0) "偏多" else if (it.value < 0) "偏空" else "中性"}(${it.value})" } +
             "；量能${"%.2f".format(volumeRatio)}倍；RSI${"%.1f".format(rsi)}；ATR波动${"%.3f".format(atrPct)}%" +
-            (if (futures.openInterest == null) "；OI数据缺失" else "；OI=${"%.2f".format(futures.openInterest)}") +
-            (futures.oiChangePct?.let { "；OI变化${"%.2f".format(it)}%" } ?: "；OI变化率缺失") +
-            (futures.orderBookImbalance?.let { "；盘口买卖深度差${"%.2f".format(it)}" } ?: "；盘口深度缺失") +
-            (futures.quoteVolume24h?.let { "；24小时成交额${"%.0f".format(it)} USDT" } ?: "；成交额缺失")
+            (if (!futuresFresh || futures.openInterest == null) "；OI数据缺失/过期" else "；OI=${"%.2f".format(futures.openInterest)}") +
+            (if (!futuresFresh) "；合约快照过期，衍生品投票已停用" else futures.oiChangePct?.let { "；OI变化${"%.2f".format(it)}%" } ?: "；OI变化率缺失") +
+            (if (!futuresFresh) "；盘口数据过期" else futures.orderBookImbalance?.let { "；盘口买卖深度差${"%.2f".format(it)}" } ?: "；盘口深度缺失") +
+            (if (!futuresFresh) "；合约成交额快照过期" else futures.quoteVolume24h?.let { "；24小时成交额${"%.0f".format(it)} USDT" } ?: "；成交额缺失")
         return KnowledgeAssessment(direction, adjustment, detail, modules)
     }
 

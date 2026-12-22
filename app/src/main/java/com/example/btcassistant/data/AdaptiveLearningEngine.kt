@@ -12,7 +12,7 @@ data class LearningRegimeReport(
 )
 
 object AdaptiveLearningEngine {
-    private val moduleNames = listOf("艾略特波浪")
+    private val moduleNames = listOf("艾略特波浪", "Raschke", "Wyckoff")
 
     fun reports(records: List<PredictionRecord>): List<LearningRegimeReport> {
         val settled = records.filter { it.strategyGroup == "SHORT" && it.horizon == 10 && it.result != "待结算" && it.result != "持平" && it.marketRegime != "未记录" }
@@ -52,7 +52,12 @@ object AdaptiveLearningEngine {
         }
     }
 
-    private fun moduleSide(r: PredictionRecord, name: String): String = r.waveSide
+    private fun moduleSide(r: PredictionRecord, name: String): String = when (name) {
+        "艾略特波浪" -> r.waveSide
+        "Raschke" -> r.raschkeSide
+        "Wyckoff" -> r.wyckoffSide
+        else -> ""
+    }
     private fun actualSide(r: PredictionRecord): String = if (r.result == "正确") r.side else if (r.side == "看涨") "看跌" else "看涨"
     private fun rate(rows: List<PredictionRecord>): Double = if (rows.isEmpty()) 0.0 else rows.count { it.result == "正确" } * 100.0 / rows.size
 }
