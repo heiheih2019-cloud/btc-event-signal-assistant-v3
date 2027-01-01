@@ -256,8 +256,15 @@ class MarketService : Service() {
             val fifteen = aggregateCandles(one, 15)
             val hourly = aggregateCandles(one, 60)
             val report = withContext(Dispatchers.Default) { BacktestEngine.runWalkForward(one.map { it.toStrategyCandle() }, five.map { it.toStrategyCandle() }, fifteen.map { it.toStrategyCandle() }, hourly.map { it.toStrategyCandle() }) }
-            fun line(s: BacktestStats) = "10分钟：信号${s.signals}笔，胜率${"%.1f".format(s.winRatePct)}%，覆盖率${"%.1f".format(s.coveragePct)}%，净收益${"%.2f".format(s.netReturnPct)}%，PF${"%.2f".format(s.profitFactor)}，最大回撤${"%.2f".format(s.maxDrawdownPct)}%"
-            SignalStore.setBacktestStatus("V8十分钟专用回测（Binance现货历史数据，按时间顺序切分）\n开发60%：${line(report.development)}\n验证20%：${line(report.validation)}\n最终样本外20%：${line(report.outOfSample)}\n注意：历史模拟不代表未来表现；重点观察最终样本外结果。")
+            fun pct(v: Double) = "%.1f".format(v)
+            fun line(s: BacktestStats) = "信号${s.signals}笔（平${s.ties}），胜率${pct(s.winRatePct)}%（不做高风险反向：${pct(s.rawWinRatePct)}%），盈亏${"%.1f".format(s.netReturnPct / 100.0)}注，最大回撤${"%.1f".format(s.maxDrawdownPct / 100.0)}注"
+            val later = report.outOfSample.indicators.associateBy { it.name }
+            val table = report.validation.indicators.joinToString("\n") { v ->
+                val o = later[v.name]
+                "${v.name}：验证${pct(v.winRatePct)}%（${v.samples}）｜样本外${o?.let { pct(it.winRatePct) } ?: "-"}%（${o?.samples ?: 0}）"
+            }
+            val breakeven = pct(100.0 / (1.0 + BacktestEngine.PAYOUT))
+            SignalStore.setBacktestStatus("事件合约10分钟回测（Binance现货）\n假设赔付${(BacktestEngine.PAYOUT * 100).toInt()}%，保本胜率$breakeven%，每笔1注\n开发60%：${line(report.development)}\n验证20%：${line(report.validation)}\n样本外20%：${line(report.outOfSample)}\n\n单指标胜率（括号为样本数，只统计系统出信号时该指标有方向的情况）\n$table\n\n合约情绪、OI、盘口没有历史数据，未参与回测。")
             updateNotification("短线策略历史回测完成")
         } catch (e: Exception) {
             SignalStore.setBacktestStatus("回测失败：${e.message ?: "历史数据或网络异常"}")
