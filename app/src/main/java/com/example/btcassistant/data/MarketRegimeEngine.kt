@@ -39,7 +39,7 @@ object MarketRegimeEngine {
         val baselineAtr = atrHistory.average().takeIf { it.isFinite() && it > 0.0 } ?: atr1
         val expansion = atr1 / baselineAtr.coerceAtLeast(last.close * 0.00001)
 
-        val adx5 = adx(fiveMinute, 14)
+        val adx5 = wilderAdx(fiveMinute, 14)
         val emaFast = ema(fiveMinute.map { it.close }, 9)
         val emaSlow = ema(fiveMinute.map { it.close }, 21)
         val emaSpread = abs(emaFast - emaSlow) / atr5
@@ -108,23 +108,5 @@ object MarketRegimeEngine {
             val previous = xs[xs.size - period - 1 + i].close
             max(c.high - c.low, max(abs(c.high - previous), abs(c.low - previous)))
         }.average()
-    }
-    private fun adx(xs: List<StrategyCandle>, period: Int): Double {
-        if (xs.size < period * 2 + 1) return 0.0
-        val rows = xs.takeLast(period * 2 + 1)
-        val plus = mutableListOf<Double>(); val minus = mutableListOf<Double>(); val ranges = mutableListOf<Double>()
-        for (i in 1 until rows.size) {
-            val a = rows[i - 1]; val b = rows[i]
-            val up = b.high - a.high; val down = a.low - b.low
-            plus += if (up > down && up > 0) up else 0.0
-            minus += if (down > up && down > 0) down else 0.0
-            ranges += max(b.high - b.low, max(abs(b.high - a.close), abs(b.low - a.close)))
-        }
-        val dx = plus.indices.map { i ->
-            val tr = ranges[i].coerceAtLeast(1e-12)
-            val p = plus[i] / tr * 100.0; val m = minus[i] / tr * 100.0
-            abs(p - m) / (p + m).coerceAtLeast(1e-12) * 100.0
-        }
-        return dx.takeLast(period).average().coerceIn(0.0, 100.0)
     }
 }

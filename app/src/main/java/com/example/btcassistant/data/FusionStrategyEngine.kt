@@ -33,7 +33,8 @@ data class FusionResult(
     val vwap: Double = 0.0,
     val atrPercent: Double = 0.0,
     val trendStage: TrendStage = TrendStage("待识别", 0, 0, ""),
-    val rawDirection: String = ""
+    val rawDirection: String = "",
+    val votes: Map<String, Int> = emptyMap()
 )
 
 /** Rule-based fusion of Elliott-style structure candidates, Linda Raschke and Wyckoff concepts. */
@@ -203,7 +204,11 @@ object FusionStrategyEngine {
         val outputRule = if (reverse) "高风险反向规则：原始$rawDirection → 最终$direction" else "${riskLevel}风险保持原方向$direction"
         val learningNote = if (learning.isEmpty()) "学习权重=基准（尚无策略通过独立验证）" else "学习验证通过=${learning.keys.joinToString("、")}（仅轻度调整权重）"
         val reason = "V8十分钟多周期研判：$outputRule；$learningNote；原始方向=$rawDirection；市场状态=${regime.detail}；趋势投票1m=${label(trend1)}、3m=${label(trend3)}、5m=${label(trend5)}、15m=${label(trend15)}、1h=${label(trend1h)}；动能共振${momentumAgreement}/4；RSI7=${"%.1f".format(rsi7)}、RSI14=${"%.1f".format(rsi14)}；MACD=${label(macdDirection)}；VWAP=${label(vwapDirection)}；OBV=${label(obvDirection)}；成交量=${"%.2f".format(volumeRatio)}倍；FVG三K失衡区=${fvg.second}；ATR=${"%.3f".format(atrPercent)}%；波浪=${wave.label}(${wave.confidence}/100)；趋势阶段=${trendStage.label}；Raschke=${label(raschkeSignal.direction)}；Wyckoff=${label(wyckoffSignal.direction)}；知识库=${knowledge.detail}；风险=$riskLevel（$riskWarning）；加权投票=${"%.2f".format(vote)}。评分是规则匹配度，不是胜率概率。"
-        return FusionResult(direction, score, score, reason, wave, raschkeSignal, wyckoffSignal, marketRegime, riskLevel, riskWarning, vwapNow, atrPercent, trendStage, rawDirection)
+        return FusionResult(direction, score, score, reason, wave, raschkeSignal, wyckoffSignal, marketRegime, riskLevel, riskWarning, vwapNow, atrPercent, trendStage, rawDirection, linkedMapOf(
+            "1m趋势" to trend1, "3m趋势" to trend3, "5m趋势" to trend5, "15m趋势" to trend15, "1h趋势" to trend1h,
+            "VWAP" to vwapDirection, "MACD" to macdDirection, "OBV" to obvDirection, "RSI14" to rsiDirection,
+            "波浪" to wave.direction, "Raschke" to raschkeSignal.direction, "Wyckoff" to wyckoffSignal.direction,
+            "突破" to breakoutDirection, "FVG" to fvg.first, "知识库" to knowledge.direction))
     }
 
     /**
@@ -307,8 +312,8 @@ object FusionStrategyEngine {
         val closes = primary.map { it.close }
         val ema20 = ema(closes, 20)
         val ema50 = ema(closes, 50)
-        val adxNow = adx(primary, 14)
-        val adxPrev = adx(primary.dropLast(3), 14)
+        val adxNow = wilderAdx(primary, 14)
+        val adxPrev = wilderAdx(primary.dropLast(3), 14)
         val atrNow = atr(primary, 14).coerceAtLeast(last.close * 0.0001)
         val trend = when { ema20 > ema50 && context.last().close >= ema(context.map { it.close }, 20) -> 1; ema20 < ema50 && context.last().close <= ema(context.map { it.close }, 20) -> -1; else -> 0 }
         val notes = mutableListOf<String>()
@@ -408,21 +413,6 @@ object FusionStrategyEngine {
         }.average()
     }
 
-    private fun adx(xs: List<StrategyCandle>, period: Int): Double {
-        if (xs.size < period + 2) return 0.0
-        var plus = 0.0; var minus = 0.0; var tr = 0.0
-        val rows = xs.takeLast(period + 1)
-        for (i in 1 until rows.size) {
-            val a = rows[i - 1]; val b = rows[i]
-            val up = b.high - a.high; val down = a.low - b.low
-            if (up > down && up > 0) plus += up
-            if (down > up && down > 0) minus += down
-            tr += max(b.high - b.low, max(abs(b.high - a.close), abs(b.low - a.close)))
-        }
-        if (tr <= 0) return 0.0
-        val p = plus / tr * 100.0; val m = minus / tr * 100.0
-        return (abs(p - m) / (p + m).coerceAtLeast(1e-9) * 100.0).coerceIn(0.0, 100.0)
-    }
 
     private fun label(direction: Int) = when (direction) { 1 -> "看涨"; -1 -> "看跌"; else -> "中性" }
 }
